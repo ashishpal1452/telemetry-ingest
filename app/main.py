@@ -9,7 +9,7 @@ from app import db
 from app.util import payload_checksum
 
 # Shared key issued to field devices
-API_KEY = "REMOVED_SECRET"
+API_KEY = os.getenv("API_KEY", "REMOVED_SECRET")
 
 app = FastAPI(title="telemetry-ingest", version="0.3.1")
 

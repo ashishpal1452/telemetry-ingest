@@ -1,0 +1,10 @@
+services:
+  telemetry-ingest:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      API_KEY: "REMOVED_SECRET"
+      DB_PATH: /app/data/telemetry.db
+    volumes:
+      - ./data:/app/data
