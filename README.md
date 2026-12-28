@@ -106,7 +106,7 @@ Supply-chain and speed choices:
 
 - **Pinning.** Every third-party action is pinned to a full commit SHA and every container image to a digest. Python dependencies are locked with sha256 hashes (`--require-hashes`). Dependabot opens update PRs for all four ecosystems, and those PRs go through the same gates.
 - **Least privilege.** The workflow token is `contents: read` by default. Only the SAST job gets `security-events: write`. Checkouts use `persist-credentials: false`. The `github.actor` value reaches scripts through `env`, never through template interpolation.
-- **Speed.** Independent jobs run in parallel, pip and Docker layer caches are used, the ZAP image is pre-pulled in the background and the ZAP scan is time-boxed. A typical run takes about 7–9 minutes.
+- **Speed.** Independent jobs run in parallel, pip and Docker layer caches are used, the ZAP image is pre-pulled in the background and the ZAP scan is time-boxed. A full run reaches staging in about 4 minutes.
 
 ### One-time GitHub setup
 
@@ -119,13 +119,10 @@ Supply-chain and speed choices:
 
 The history is ordered so the gates can be seen working:
 
-- **Failing run**, commit `ci: add GitHub Actions pipeline with security gates`. The pipeline runs against the original application code. It is expected to fail as follows:
-  - Semgrep: SQL injection, MD5
-  - Bandit: B324 HIGH
-  - pip-audit: Starlette/AnyIO vulnerabilities
-  - Trivy: 53 HIGH/CRITICAL CVEs in the Debian base image
-  - Smoke test: the SQL injection probe returns rows
-- **Passing run**: the tip of `main`, after the `fix(security)`, `build(deps)` and `build:` commits.
+| Run | Commit | Result |
+|-----|--------|--------|
+| [Failing run](https://github.com/ashishpal1452/telemetry-ingest/actions/runs/52342746912) | `ci: add GitHub Actions pipeline with security gates`: the pipeline runs against the original application code | ❌ Semgrep + ruff (SQL injection, MD5), pip-audit (17 vulnerabilities in 3 packages), Trivy (53 HIGH OS CVEs + 4 HIGH/CRITICAL in Python packages), smoke test (SQL injection probe leaks rows). Deploys skipped. |
+| [Passing run](https://github.com/ashishpal1452/telemetry-ingest/actions/runs/52343121474) | after the `fix(security)`, `build(deps)` and `build:` commits | ✅ every gate green, staging deployed, production deployed after manual approval |
 
 ---
 
