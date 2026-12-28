@@ -11,7 +11,7 @@ def test_rejects_missing_key(client, frame):
 def test_ingest_and_read_back(client, frame):
     r = client.post("/telemetry", json=frame, headers=HEADERS)
     assert r.status_code == 201
-    assert r.json()["checksum"]
+    assert len(r.json()["checksum"]) == 64  # sha256 hex
     r = client.get("/telemetry/uav-001", headers=HEADERS)
     assert r.status_code == 200
     assert r.json()[0]["battery"] == 87.5
