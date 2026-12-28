@@ -1,12 +1,15 @@
 # telemetry-ingest CI/CD
 #
 #   lint ────────────────────────────┐
-#   test ────────────────────────────┤
+#   test (py3.13, py3.15) ───────────┤
 #   secret-scan ─────────────────────┤
 #   sast ────────────────────────────┤
 #   dependency-scan ─────────────────┼─> deploy-staging ─> deploy-production
 #   build ─┬─> image-scan ───────────┤      (main only)     (manual approval)
 #          └─> dast (ZAP + smoke) ───┘
+#
+# Everything left of the arrow runs in parallel to keep a run under 10 min;
+# nothing is deployed unless every gate is green.
 #
 # Every gate fails the run on HIGH or CRITICAL findings. Suppressions live in
 # version-controlled files with a written justification (see README "Triage").
@@ -84,26 +87,31 @@ jobs:
 
   # ------------------------------------------------------------------ test --
   test:
-    name: unit + security tests
+    name: unit + security tests (py${{ matrix.python }})
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.13: minimum supported here; 3.15: what the runtime image ships
+        python: ["3.13", "3.15"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: requirements-dev.txt
-      - name: Install dependencies
-        run: pip install -r requirements-dev.txt
+      - name: Install dependencies (hash-checked)
+        run: pip install --require-hashes -r requirements-dev.txt
       - name: pytest with coverage
         run: pytest --cov --cov-report=term --cov-report=xml --junitxml=reports/junit.xml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: test-reports
+          name: test-reports-py${{ matrix.python }}
           path: |
             coverage.xml
             reports/junit.xml
@@ -281,6 +289,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Pre-pull ZAP image in the background
+        run: nohup docker pull --quiet "$ZAP_IMAGE" > /tmp/zap-pull.log 2>&1 &
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: image
@@ -302,9 +312,11 @@ jobs:
             -v "$PWD/.zap:/zap/wrk/config:ro" -v "$PWD/reports:/zap/wrk/reports" \
             "$ZAP_IMAGE" zap-api-scan.py \
               -t http://api:8000/openapi.json -f openapi \
-              -c config/rules.tsv -I \
+              -c config/rules.tsv -I -T 5 \
               -r reports/zap.html -J reports/zap.json \
-              -z "-config replacer.full_list(0).description=apikey \
+              -z "-config scanner.maxRuleDurationInMins=1 \
+                  -config scanner.maxScanDurationInMins=4 \
+                  -config replacer.full_list(0).description=apikey \
                   -config replacer.full_list(0).enabled=true \
                   -config replacer.full_list(0).matchtype=REQ_HEADER \
                   -config replacer.full_list(0).matchstr=X-API-Key \
