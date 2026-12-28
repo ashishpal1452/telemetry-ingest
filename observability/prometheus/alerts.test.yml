@@ -18,7 +18,7 @@ tests:
             exp_annotations:
               summary: "telemetry-ingest is down (api:8000)"
               description: "Prometheus has not been able to scrape the API for 1 minute."
-              runbook_url: "https://github.com/OWNER/telemetry-ingest/blob/main/docs/RUNBOOK.md#telemetryingestdown"
+              runbook_url: "https://github.com/ashishpal1452/telemetry-ingest/blob/main/docs/RUNBOOK.md#telemetryingestdown"
 
   - interval: 1m
     input_series:
@@ -35,4 +35,4 @@ tests:
             exp_annotations:
               summary: "More than 5% of requests are failing with 5xx"
               description: "5xx ratio is 10% over the last 5 minutes."
-              runbook_url: "https://github.com/OWNER/telemetry-ingest/blob/main/docs/RUNBOOK.md#telemetryingesthigherrorrate"
+              runbook_url: "https://github.com/ashishpal1452/telemetry-ingest/blob/main/docs/RUNBOOK.md#telemetryingesthigherrorrate"

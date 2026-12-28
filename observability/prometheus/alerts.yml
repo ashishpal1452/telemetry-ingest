@@ -9,7 +9,7 @@ groups:
         annotations:
           summary: "telemetry-ingest is down ({{ $labels.instance }})"
           description: "Prometheus has not been able to scrape the API for 1 minute."
-          runbook_url: "https://github.com/OWNER/telemetry-ingest/blob/main/docs/RUNBOOK.md#telemetryingestdown"
+          runbook_url: "https://github.com/ashishpal1452/telemetry-ingest/blob/main/docs/RUNBOOK.md#telemetryingestdown"
 
       - alert: TelemetryIngestHighErrorRate
         expr: job:http_error_ratio:rate5m{job="telemetry-ingest"} > 0.05
@@ -19,7 +19,7 @@ groups:
         annotations:
           summary: "More than 5% of requests are failing with 5xx"
           description: "5xx ratio is {{ $value | humanizePercentage }} over the last 5 minutes."
-          runbook_url: "https://github.com/OWNER/telemetry-ingest/blob/main/docs/RUNBOOK.md#telemetryingesthigherrorrate"
+          runbook_url: "https://github.com/ashishpal1452/telemetry-ingest/blob/main/docs/RUNBOOK.md#telemetryingesthigherrorrate"
 
       # Multi-window burn rate (Google SRE workbook): 14.4x burn of a 99.5%
       # SLO spends 2% of the monthly error budget in one hour.
@@ -33,7 +33,7 @@ groups:
           severity: critical
         annotations:
           summary: "Error budget burning 14x faster than the SLO allows"
-          runbook_url: "https://github.com/OWNER/telemetry-ingest/blob/main/docs/RUNBOOK.md#telemetryingesterrorbudgetburn"
+          runbook_url: "https://github.com/ashishpal1452/telemetry-ingest/blob/main/docs/RUNBOOK.md#telemetryingesterrorbudgetburn"
 
       - alert: TelemetryIngestHighLatency
         expr: job:http_request_duration_seconds:p95_5m{job="telemetry-ingest"} > 0.5
@@ -42,7 +42,7 @@ groups:
           severity: warning
         annotations:
           summary: "p95 latency above 500 ms for 10 minutes"
-          runbook_url: "https://github.com/OWNER/telemetry-ingest/blob/main/docs/RUNBOOK.md#telemetryingesthighlatency"
+          runbook_url: "https://github.com/ashishpal1452/telemetry-ingest/blob/main/docs/RUNBOOK.md#telemetryingesthighlatency"
 
       # Security signal: a burst of bad keys looks like credential stuffing or
       # a device fleet still using a revoked key after a rotation.
@@ -54,4 +54,4 @@ groups:
           team: security
         annotations:
           summary: "More than 1 rejected API key per second"
-          runbook_url: "https://github.com/OWNER/telemetry-ingest/blob/main/docs/RUNBOOK.md#telemetryingestauthfailurespike"
+          runbook_url: "https://github.com/ashishpal1452/telemetry-ingest/blob/main/docs/RUNBOOK.md#telemetryingestauthfailurespike"

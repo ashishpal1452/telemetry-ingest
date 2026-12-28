@@ -68,7 +68,7 @@ FROM ${RUNTIME_IMAGE} AS runtime
 
 LABEL org.opencontainers.image.title="telemetry-ingest" \
       org.opencontainers.image.description="Telemetry ingest API for field devices" \
-      org.opencontainers.image.source="https://github.com/OWNER/telemetry-ingest"
+      org.opencontainers.image.source="https://github.com/ashishpal1452/telemetry-ingest"
 
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
