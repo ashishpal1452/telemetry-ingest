@@ -1,0 +1,17 @@
+# OWASP ZAP rule configuration: <rule id> <IGNORE|WARN|FAIL> <justification>
+# Rules not listed use ZAP's default; -I in CI means only FAIL breaks the build.
+# Promote the high-impact injection / exposure rules to FAIL:
+40018	FAIL	(SQL Injection)
+40019	FAIL	(SQL Injection - MySQL)
+40020	FAIL	(SQL Injection - Hypersonic)
+40021	FAIL	(SQL Injection - Oracle)
+40022	FAIL	(SQL Injection - PostgreSQL)
+40024	FAIL	(SQL Injection - SQLite)
+90019	FAIL	(Server Side Include)
+90020	FAIL	(Remote OS Command Injection)
+40012	FAIL	(Cross Site Scripting - Reflected)
+6	FAIL	(Path Traversal)
+7	FAIL	(Remote File Inclusion)
+90022	FAIL	(Application Error Disclosure)
+10020	FAIL	(Missing Anti-clickjacking Header)
+10021	FAIL	(X-Content-Type-Options Header Missing)

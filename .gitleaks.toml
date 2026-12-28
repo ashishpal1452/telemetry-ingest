@@ -1,0 +1,10 @@
+# gitleaks configuration: default rules plus a narrow allow-list.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Known non-secrets"
+# Test fixture key, defined only in tests/conftest.py and marked "gitleaks:allow".
+# The history rewrite replaced the leaked production key with this placeholder.
+regexTarget = "match"
+regexes = ['''REMOVED_SECRET''']

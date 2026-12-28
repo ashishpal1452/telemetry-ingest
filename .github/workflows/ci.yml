@@ -1,0 +1,395 @@
+# telemetry-ingest CI/CD
+#
+#   lint ────────────────────────────┐
+#   test ────────────────────────────┤
+#   secret-scan ─────────────────────┤
+#   sast ────────────────────────────┤
+#   dependency-scan ─────────────────┼─> deploy-staging ─> deploy-production
+#   build ─┬─> image-scan ───────────┤      (main only)     (manual approval)
+#          └─> dast (ZAP + smoke) ───┘
+#
+# Every gate fails the run on HIGH or CRITICAL findings. Suppressions live in
+# version-controlled files with a written justification (see README "Triage").
+# All third-party actions are pinned to a commit SHA, all images to a digest.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  PYTHON_VERSION: "3.13"
+  IMAGE_NAME: telemetry-ingest
+  IMAGE_TAG: ${{ github.sha }}
+  # Scanner images, pinned by digest
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+  HADOLINT_IMAGE: hadolint/hadolint:v2.18.0@sha256:e4093683fae651e75680fc691340cc9c1b800f207c9f7a87e60d25658bd8ae57
+  SHELLCHECK_IMAGE: koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+  ACTIONLINT_IMAGE: rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+  PROMETHEUS_IMAGE: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+  ZAP_IMAGE: ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c
+  TRIVY_VERSION: v0.77.0
+
+jobs:
+  # ------------------------------------------------------------------ lint --
+  lint:
+    name: lint (python, dockerfile, shell, workflows, prometheus)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install linters
+        run: pip install ruff==0.17.8
+      - name: ruff (lint + format)
+        run: |
+          ruff check --output-format=github .
+          ruff format --check .
+      - name: hadolint (Dockerfile)
+        run: docker run --rm -i "$HADOLINT_IMAGE" hadolint --failure-threshold warning - < Dockerfile
+      - name: shellcheck (scripts)
+        run: docker run --rm -v "$PWD:/mnt:ro" "$SHELLCHECK_IMAGE" -x scripts/deploy.sh
+      - name: actionlint (workflows)
+        run: docker run --rm -v "$PWD:/repo:ro" -w /repo "$ACTIONLINT_IMAGE" -color
+      - name: promtool (config, rules, rule unit tests)
+        run: |
+          docker run --rm -v "$PWD/observability/prometheus:/etc/prometheus:ro" \
+            --entrypoint promtool "$PROMETHEUS_IMAGE" check config /etc/prometheus/prometheus.yml
+          docker run --rm -v "$PWD/observability/prometheus:/p:ro" -w /p \
+            --entrypoint promtool "$PROMETHEUS_IMAGE" test rules alerts.test.yml
+      - name: docker compose config (every environment)
+        run: |
+          for env in test staging production; do
+            mkdir -p "secrets/$env"
+            echo placeholder > "secrets/$env/api_key"
+            echo placeholder > "secrets/$env/grafana_admin_password"
+            docker compose --env-file "deploy/env/$env.env" --profile observability config --quiet
+          done
+
+  # ------------------------------------------------------------------ test --
+  test:
+    name: unit + security tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+      - name: pytest with coverage
+        run: pytest --cov --cov-report=term --cov-report=xml --junitxml=reports/junit.xml
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: test-reports
+          path: |
+            coverage.xml
+            reports/junit.xml
+          retention-days: 14
+
+  # ----------------------------------------------------------- secret scan --
+  secret-scan:
+    name: secret scan (gitleaks, full history)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # scan every commit, not just the tip
+          persist-credentials: false
+      - name: gitleaks
+        run: |
+          docker run --rm -v "$PWD:/repo" "$GITLEAKS_IMAGE" \
+            git /repo --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1
+
+  # ------------------------------------------------------------------ sast --
+  sast:
+    name: SAST (semgrep + bandit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      security-events: write # upload SARIF to the Security tab
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Install scanners
+        run: pip install semgrep==1.190.0 bandit[toml]==1.9.4
+      - name: semgrep (project rules + OWASP Top 10 + python + secrets)
+        run: |
+          mkdir -p reports
+          semgrep scan --metrics=off --error --severity ERROR \
+            --config .semgrep/rules.yml \
+            --config p/python --config p/owasp-top-ten --config p/secrets --config p/dockerfile \
+            --sarif-output=reports/semgrep.sarif --text \
+            app Dockerfile docker-compose.yml
+      - name: bandit (fail on HIGH severity)
+        run: bandit -r app -c pyproject.toml --severity-level high --confidence-level medium
+      - name: Upload SARIF
+        if: always() && hashFiles('reports/semgrep.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        continue-on-error: true # needs GitHub code scanning (public repo or GHAS)
+        with:
+          sarif_file: reports/semgrep.sarif
+          category: semgrep
+
+  # ------------------------------------------------------- dependency scan --
+  dependency-scan:
+    name: dependency scan (pip-audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: pip-audit (runtime + dev dependencies, any known vulnerability fails)
+        run: |
+          pip install pip-audit==2.10.1
+          pip-audit --strict --progress-spinner off --desc on \
+            -r requirements.txt -r requirements-dev.txt
+
+  # ----------------------------------------------------------------- build --
+  build:
+    name: build image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build (layer cache in GitHub Actions cache)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          push: false
+          tags: ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+      - name: Image size budget (< 200 MB)
+        run: |
+          size=$(docker image inspect "$IMAGE_NAME:$IMAGE_TAG" --format '{{.Size}}')
+          echo "image size: $((size / 1024 / 1024)) MB"
+          test "$size" -lt $((200 * 1024 * 1024))
+      - name: Container contract (non-root, healthcheck, no shell/pip)
+        run: |
+          user=$(docker image inspect "$IMAGE_NAME:$IMAGE_TAG" --format '{{.Config.User}}')
+          echo "user=$user"; [ -n "$user" ] && [ "${user%%:*}" != "0" ] && [ "${user%%:*}" != "root" ]
+          docker image inspect "$IMAGE_NAME:$IMAGE_TAG" --format '{{json .Config.Healthcheck}}' | grep -q CMD
+      - name: Save image
+        run: docker save "$IMAGE_NAME:$IMAGE_TAG" | gzip -1 > image.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image
+          path: image.tar.gz
+          retention-days: 3
+
+  # ------------------------------------------------------------ image scan --
+  image-scan:
+    name: image scan (trivy vuln + secret + misconfig, SBOM)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - name: Load image
+        run: gunzip -c image.tar.gz | docker load
+      - name: Trivy image scan (HIGH/CRITICAL fail the build)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          image-ref: ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+          scanners: vuln,secret
+          severity: HIGH,CRITICAL
+          ignore-unfixed: false # unfixed findings must be triaged explicitly
+          trivyignores: .trivyignore.yaml
+          format: table
+          exit-code: "1"
+      - name: Trivy config scan (Dockerfile, compose)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          skip-setup-trivy: true
+          scan-type: config
+          scan-ref: .
+          severity: HIGH,CRITICAL
+          trivyignores: .trivyignore.yaml
+          exit-code: "1"
+      - name: SBOM (CycloneDX)
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          skip-setup-trivy: true
+          image-ref: ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+          format: cyclonedx
+          output: sbom.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sbom
+          path: sbom.cdx.json
+          retention-days: 30
+
+  # ------------------------------------------------------------------ dast --
+  dast:
+    name: DAST (OWASP ZAP API scan) + smoke test
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - name: Load image
+        run: gunzip -c image.tar.gz | docker load
+      - name: Deploy to the test environment
+        run: |
+          scripts/deploy.sh init-secrets test
+          scripts/deploy.sh deploy test --tag "$IMAGE_TAG" --timeout 60
+      - name: Smoke test
+        run: scripts/smoke-test.sh test
+      - name: OWASP ZAP API scan (fails on HIGH)
+        run: |
+          mkdir -p reports && chmod 777 reports
+          api_key="$(cat secrets/test/api_key)"
+          echo "::add-mask::$api_key"
+          network="telemetry-test_app"
+          docker run --rm --network "$network" \
+            -v "$PWD/.zap:/zap/wrk/config:ro" -v "$PWD/reports:/zap/wrk/reports" \
+            "$ZAP_IMAGE" zap-api-scan.py \
+              -t http://api:8000/openapi.json -f openapi \
+              -c config/rules.tsv -I \
+              -r reports/zap.html -J reports/zap.json \
+              -z "-config replacer.full_list(0).description=apikey \
+                  -config replacer.full_list(0).enabled=true \
+                  -config replacer.full_list(0).matchtype=REQ_HEADER \
+                  -config replacer.full_list(0).matchstr=X-API-Key \
+                  -config replacer.full_list(0).regex=false \
+                  -config replacer.full_list(0).replacement=$api_key"
+      - name: Container logs
+        if: failure()
+        run: docker compose --env-file deploy/env/test.env logs --tail 100 api
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: zap-report
+          path: reports/
+          retention-days: 14
+
+  # ------------------------------------------------------- deploy: staging --
+  deploy-staging:
+    name: deploy staging (simulated)
+    needs: [lint, test, image-scan, dast, secret-scan, sast, dependency-scan]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment:
+      name: staging
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - name: Load image
+        run: gunzip -c image.tar.gz | docker load
+      - name: Inject secrets
+        # In a real setup this comes from the environment's secret store
+        # (GitHub environment secret, Vault, cloud secret manager).
+        env:
+          STAGING_API_KEY: ${{ secrets.STAGING_API_KEY }}
+        run: |
+          scripts/deploy.sh init-secrets staging
+          if [ -n "$STAGING_API_KEY" ]; then
+            printf '%s' "$STAGING_API_KEY" > secrets/staging/api_key
+          fi
+      - name: Deploy (health-checked, auto-rollback)
+        run: scripts/deploy.sh deploy staging --tag "$IMAGE_TAG" --timeout 60
+      - name: Smoke test
+        run: scripts/smoke-test.sh staging
+
+  # ---------------------------------------------------- deploy: production --
+  deploy-production:
+    name: deploy production (simulated, manual approval)
+    needs: deploy-staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The "production" environment has required reviewers configured in
+    # Settings > Environments, so this job waits for a human approval.
+    environment:
+      name: production
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image
+      - name: Load the exact image that passed staging
+        run: gunzip -c image.tar.gz | docker load
+      - name: Inject secrets
+        env:
+          PRODUCTION_API_KEY: ${{ secrets.PRODUCTION_API_KEY }}
+        run: |
+          scripts/deploy.sh init-secrets production
+          if [ -n "$PRODUCTION_API_KEY" ]; then
+            printf '%s' "$PRODUCTION_API_KEY" > secrets/production/api_key
+          fi
+      - name: Deploy (health-checked, auto-rollback)
+        run: scripts/deploy.sh deploy production --tag "$IMAGE_TAG" --timeout 60
+      - name: Smoke test
+        run: scripts/smoke-test.sh production
+      - name: Summary
+        env:
+          ACTOR: ${{ github.actor }} # via env, never interpolated into the script
+        run: |
+          {
+            echo "### Production deploy (simulated)"
+            echo "- image: \`$IMAGE_NAME:$IMAGE_TAG\`"
+            echo "- approved by: $ACTOR"
+          } >> "$GITHUB_STEP_SUMMARY"

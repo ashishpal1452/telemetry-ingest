@@ -1,0 +1,6 @@
+# Trivy suppressions. Every entry needs a justification and an expiry date,
+# after which the finding fails the build again and must be re-triaged.
+# Format: https://trivy.dev/latest/docs/configuration/filtering/#trivyignoreyaml
+vulnerabilities: []
+misconfigurations: []
+secrets: []
