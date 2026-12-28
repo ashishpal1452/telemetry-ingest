@@ -121,3 +121,34 @@ def test_errors_do_not_leak_internals(client, monkeypatch):
     assert r.status_code == 500
     assert "sqlite" not in r.text.lower()
     assert r.json() == {"detail": "internal server error"}
+
+
+# API8/A03 Injection ------------------------------------------------------------
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "' OR '1'='1",
+        "%' OR 1=1 --",
+        "x' UNION SELECT 1,2,3,4,5,6,7,8,9 --",
+        "'; DROP TABLE telemetry; --",
+    ],
+)
+def test_search_is_not_injectable(client, frame, payload):
+    client.post("/telemetry", json=frame, headers=HEADERS)
+    r = client.get("/devices/search", params={"name": payload}, headers=HEADERS)
+    assert r.status_code == 200
+    assert r.json() == []
+    # table still there and intact
+    assert len(client.get("/devices/search", params={"name": "alpha"}, headers=HEADERS).json()) == 1
+
+
+@pytest.mark.parametrize("wildcard", ["%", "_", "%%", "\\"])
+def test_like_wildcards_are_literal(client, frame, wildcard):
+    client.post("/telemetry", json=frame, headers=HEADERS)
+    r = client.get("/devices/search", params={"name": wildcard}, headers=HEADERS)
+    assert r.json() == []
+
+
+def test_literal_wildcard_still_matches(client, frame):
+    client.post("/telemetry", json={**frame, "device_name": "rig_50%"}, headers=HEADERS)
+    assert len(client.get("/devices/search", params={"name": "_50%"}, headers=HEADERS).json()) == 1

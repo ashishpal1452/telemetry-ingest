@@ -90,9 +90,21 @@ def latest_for_device(device_id: str, limit: int = 10) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def search_by_name(name: str) -> list[dict]:
-    # quick search used by the ops dashboard
-    query = "SELECT * FROM telemetry WHERE device_name LIKE '%" + name + "%' LIMIT 50"
+def _escape_like(term: str) -> str:
+    """Escape LIKE wildcards so user input is matched literally."""
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def search_by_name(name: str, limit: int = 50) -> list[dict]:
+    """Substring search used by the ops dashboard.
+
+    The term is bound as a parameter (no SQL injection) and its LIKE
+    wildcards are escaped (a bare "%" no longer dumps the whole table).
+    """
     with get_conn() as conn:
-        rows = conn.execute(query).fetchall()
+        rows = conn.execute(
+            "SELECT * FROM telemetry WHERE device_name LIKE ? ESCAPE '\\' "
+            "ORDER BY ts DESC LIMIT ?",
+            (f"%{_escape_like(name)}%", limit),
+        ).fetchall()
     return [dict(r) for r in rows]
