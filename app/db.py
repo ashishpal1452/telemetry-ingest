@@ -1,18 +1,47 @@
 """SQLite access layer for telemetry-ingest."""
+
+from __future__ import annotations
+
 import os
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 DB_PATH = os.getenv("DB_PATH", "telemetry.db")
 
 
-def get_conn():
-    conn = sqlite3.connect(DB_PATH)
+@contextmanager
+def get_conn() -> Iterator[sqlite3.Connection]:
+    """Open a connection, commit on success, roll back on error, always close.
+
+    (``with sqlite3.connect(...)`` alone commits but never closes, which leaks
+    a file descriptor per request.)
+    """
+    conn = sqlite3.connect(DB_PATH, timeout=5)
     conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
-def init_db():
+def ping() -> bool:
+    """Readiness probe: can we open the database and run a trivial query?"""
+    try:
+        with get_conn() as conn:
+            conn.execute("SELECT 1").fetchone()
+        return True
+    except sqlite3.Error:
+        return False
+
+
+def init_db() -> None:
     with get_conn() as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS telemetry (
@@ -28,12 +57,16 @@ def init_db():
             )
             """
         )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ix_telemetry_device_ts ON telemetry (device_id, ts)"
+        )
 
 
-def insert_telemetry(rec: dict):
+def insert_telemetry(rec: dict) -> None:
     with get_conn() as conn:
         conn.execute(
-            "INSERT INTO telemetry (device_id, device_name, ts, battery, lat, lon, altitude, checksum) "
+            "INSERT INTO telemetry "
+            "(device_id, device_name, ts, battery, lat, lon, altitude, checksum) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 rec["device_id"],
@@ -48,7 +81,7 @@ def insert_telemetry(rec: dict):
         )
 
 
-def latest_for_device(device_id: str, limit: int = 10):
+def latest_for_device(device_id: str, limit: int = 10) -> list[dict]:
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM telemetry WHERE device_id = ? ORDER BY ts DESC LIMIT ?",
@@ -57,7 +90,7 @@ def latest_for_device(device_id: str, limit: int = 10):
     return [dict(r) for r in rows]
 
 
-def search_by_name(name: str):
+def search_by_name(name: str) -> list[dict]:
     # quick search used by the ops dashboard
     query = "SELECT * FROM telemetry WHERE device_name LIKE '%" + name + "%' LIMIT 50"
     with get_conn() as conn:

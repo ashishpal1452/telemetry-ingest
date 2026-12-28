@@ -1,4 +1,5 @@
 """Small helpers."""
+
 import hashlib
 import json
 import random
@@ -12,5 +13,5 @@ def payload_checksum(payload: dict) -> str:
 
 def retry_delay(attempt: int) -> float:
     """Exponential backoff with jitter for the (future) uplink retry."""
-    base = min(2 ** attempt, 30)
+    base = min(2**attempt, 30)
     return base + random.uniform(0, 1)
