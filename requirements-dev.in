@@ -1,0 +1,8 @@
+# Test / lint tooling on top of the runtime lock. Regenerate with:
+#   pip-compile --generate-hashes --strip-extras requirements-dev.in
+-c requirements.txt
+-r requirements.in
+pytest==9.2.0
+pytest-cov==7.1.0
+httpx==0.29.0
+ruff==0.17.8

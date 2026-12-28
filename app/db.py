@@ -103,8 +103,7 @@ def search_by_name(name: str, limit: int = 50) -> list[dict]:
     """
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT * FROM telemetry WHERE device_name LIKE ? ESCAPE '\\' "
-            "ORDER BY ts DESC LIMIT ?",
+            "SELECT * FROM telemetry WHERE device_name LIKE ? ESCAPE '\\' ORDER BY ts DESC LIMIT ?",
             (f"%{_escape_like(name)}%", limit),
         ).fetchall()
     return [dict(r) for r in rows]
